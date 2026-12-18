@@ -102,3 +102,36 @@
 - If the client leaves before the answer, nothing is written or logged.
 - An unknown route or another method is answered by `http.ServeMux` in plain
   text, not JSON.
+
+## Server command (`cmd/server/`)
+
+### Running it
+
+The service reads only environment variables. To keep them in a local file,
+copy the template once:
+
+```bash
+[ -e .env ] || cp .env.example .env
+```
+
+then start the service with one command:
+
+```bash
+set -a && . ./.env && set +a && go run ./cmd/server
+```
+
+`.env` is ignored by Git. There is no `.env` loader in Go: the shell does it,
+and no dependency is needed.
+
+### Listening and limits
+
+- `LISTEN_ADDR` defaults to `127.0.0.1:8080`. The vendor address and API key
+  have no default.
+- The service has no authentication. Another `LISTEN_ADDR` exposes the
+  inventory to whoever can reach it.
+- The write timeout is the scan timeout plus 10 s, so a 504 can still be sent.
+  `GET /summary` walks the whole inventory and can outlast it: its route has to
+  extend the write deadline (`http.ResponseController`) or the setting has to
+  change.
+- There is no graceful shutdown: stopping the process drops the requests in
+  flight. It is a next step.
