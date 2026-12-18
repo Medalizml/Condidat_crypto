@@ -62,18 +62,25 @@ func (h *handler) scan(w http.ResponseWriter, r *http.Request) {
 	// The connector owns the bounds of a page. Its message holds only numbers.
 	case errors.Is(err, vaultline.ErrInvalidRequest):
 		writeError(w, http.StatusBadRequest, err.Error())
-	case r.Context().Err() != nil:
-		// The client left: there is nobody to answer.
 	default:
-		// The error can quote the vendor, so only the log gets it.
-		h.logger.ErrorContext(r.Context(), "api: scan failed",
-			"page", req.Page, "pageSize", req.PageSize, "error", err)
-		if errors.Is(err, context.DeadlineExceeded) {
-			writeError(w, http.StatusGatewayTimeout, "vendor timed out")
-			return
-		}
-		writeError(w, http.StatusBadGateway, "vendor request failed")
+		h.vendorFailure(w, r, "api: scan failed", err, "page", req.Page, "pageSize", req.PageSize)
 	}
+}
+
+// vendorFailure answers a request the vendor did not serve. It logs message
+// with attrs and err. Nothing is written or logged if the client left.
+func (h *handler) vendorFailure(w http.ResponseWriter, r *http.Request, message string, err error, attrs ...any) {
+	if r.Context().Err() != nil {
+		// The client left: there is nobody to answer.
+		return
+	}
+	// The error can quote the vendor, so only the log gets it.
+	h.logger.ErrorContext(r.Context(), message, append(attrs, "error", err)...)
+	if errors.Is(err, context.DeadlineExceeded) {
+		writeError(w, http.StatusGatewayTimeout, "vendor timed out")
+		return
+	}
+	writeError(w, http.StatusBadGateway, "vendor request failed")
 }
 
 // pageRequest reads page and pageSize from a query string. It does not check
