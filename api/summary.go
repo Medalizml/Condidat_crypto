@@ -74,7 +74,12 @@ func summarize(ctx context.Context, c connector.Connector, beforePage func()) (*
 }
 
 func (h *handler) summary(w http.ResponseWriter, r *http.Request) {
-	s, page, err := summarize(r.Context(), h.connector, func() {})
+	// A walk can outlast the server's write timeout, so the deadline moves with
+	// it. The error is ignored: a writer without deadlines has none to move.
+	controller := http.NewResponseController(w)
+	s, page, err := summarize(r.Context(), h.connector, func() {
+		_ = controller.SetWriteDeadline(time.Now().Add(summaryWriteTimeout))
+	})
 	if err != nil {
 		h.vendorFailure(w, r, "api: summary failed", err, "page", page)
 		return

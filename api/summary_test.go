@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -251,5 +252,31 @@ func TestSummaryRejectsOtherMethods(t *testing.T) {
 	w, _ := serve(c, httptest.NewRequest(http.MethodPost, "/summary", nil))
 	if w.Code != http.StatusMethodNotAllowed {
 		t.Errorf("status %d", w.Code)
+	}
+}
+
+func TestSummaryOutlastsTheServerTimeouts(t *testing.T) {
+	c := scanFunc(func(_ context.Context, req connector.PageRequest) (*connector.ScanResult, error) {
+		time.Sleep(100 * time.Millisecond)
+		return pageOf(make([]connector.Asset, 120), req), nil
+	})
+	server := httptest.NewUnstartedServer(NewHandler(c, slog.New(slog.DiscardHandler)))
+	// Both are shorter than the walk, as the server command's can be.
+	server.Config.ReadTimeout = 200 * time.Millisecond
+	server.Config.WriteTimeout = 200 * time.Millisecond
+	server.Start()
+	defer server.Close()
+
+	response, err := server.Client().Get(server.URL + "/summary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var got summary
+	if err := json.NewDecoder(response.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK || got.Total != 120 || got.Counted != 120 {
+		t.Errorf("status %d, total %d, counted %d", response.StatusCode, got.Total, got.Counted)
 	}
 }

@@ -21,6 +21,10 @@ const (
 	// requests, each with its own timeout.
 	ScanTimeout = 30 * time.Second
 
+	// summaryWriteTimeout is the time left to write once a page of a summary is
+	// asked for: its scan, then the answer.
+	summaryWriteTimeout = ScanTimeout + 10*time.Second
+
 	defaultPage = 0
 	// defaultPageSize is one vendor request: VaultLine returns at most 50.
 	defaultPageSize = 50
