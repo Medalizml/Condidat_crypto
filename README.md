@@ -64,15 +64,30 @@ curl -H "X-Api-Key: dev-key-please-change" \
   "http://127.0.0.1:8085/api/v2/certificates?pageIndex=1&pageSize=2"
 ```
 
+### 5. Enable the pre-commit hook
+
+Every change must pass `./scripts/check.sh` (gofmt, `go vet`, `go test`). Run
+this once per clone so that Git runs it before each commit:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+The hook needs `go` on your `PATH`. Claude Code also runs the check when its
+agent finishes (see `.claude/settings.json`).
+
 ## Repository layout
 
-| Path            | Content                                         |
-| --------------- | ----------------------------------------------- |
-| `connector/`    | The connector contract                          |
-| `simulator/`    | The simulator image archive                     |
-| `scripts/`      | `load-simulator.sh`, loads that archive         |
-| `EXOS.md`       | The exercise                                    |
-| `VENDOR_API.md` | The VaultLine API                               |
+| Path            | Content                                                          |
+| --------------- | ---------------------------------------------------------------- |
+| `connector/`    | The connector contract                                           |
+| `simulator/`    | The simulator image archive                                      |
+| `scripts/`      | `check.sh` runs all checks; `load-simulator.sh` loads the archive |
+| `.githooks/`    | Hooks that run the check                                         |
+| `.claude/`      | Hooks that run the check                                         |
+| `CLAUDE.md`     | Rules for AI agents                                              |
+| `EXOS.md`       | The exercise                                                     |
+| `VENDOR_API.md` | The VaultLine API                                                |
 
 ## Exercise
 
