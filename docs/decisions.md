@@ -27,3 +27,17 @@
   the subject public key info.
 - A key type the connector does not know keeps the asset, with size 0 and the
   algorithm's name, or `Unknown`. An unknown signature algorithm is `Unknown`.
+
+### Parent CA
+
+- `ParentID` is the SHA-256 of the DER of the CA that `issuerId` names. The CA
+  is not parsed, so one that Go cannot read still has an ID.
+- `issuerId` is trusted: the certificate's signature is not verified against the
+  CA.
+- A CA that is not found, or whose PEM does not decode, gives an empty
+  `ParentID` and a log line. So does an `issuerId` of `.` or `..`, which would
+  change the request path.
+- Each CA is asked for once, across pages and concurrent calls. The cache has no
+  expiry and no size limit: it grows with the number of CAs, not of
+  certificates. Restart the service to refresh it.
+- Any other error on a CA fails the whole page and is not cached.

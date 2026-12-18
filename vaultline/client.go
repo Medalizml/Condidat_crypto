@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -53,6 +54,9 @@ type Connector struct {
 	timeout time.Duration
 	logger  *slog.Logger
 	client  *http.Client
+
+	mu  sync.Mutex
+	cas map[string]*caEntry // by vendor CA identifier, guarded by mu
 }
 
 // New returns a Connector, or an error if the configuration is incomplete.
@@ -70,6 +74,7 @@ func New(cfg Config) (*Connector, error) {
 		apiKey:  cfg.APIKey,
 		timeout: cfg.Timeout,
 		logger:  cfg.Logger,
+		cas:     make(map[string]*caEntry),
 		client: &http.Client{
 			// Go would forward X-Api-Key to the host of the redirect.
 			CheckRedirect: func(*http.Request, []*http.Request) error {
