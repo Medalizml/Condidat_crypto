@@ -39,27 +39,32 @@ func writePage(w http.ResponseWriter, r *http.Request, count int, certs []vendor
 }
 
 func TestScanAsksForTheRightPage(t *testing.T) {
-	var query, key string
-	c := newTestConnector(t, Config{}, func(w http.ResponseWriter, r *http.Request) {
-		query, key = r.URL.Path+"?"+r.URL.RawQuery, r.Header.Get("X-Api-Key")
-		writePage(w, r, 2012, []vendorCert{})
+	var queries []string
+	var key string
+	// The certificates are empty, so all of them are skipped.
+	discard := slog.New(slog.DiscardHandler)
+	c := newTestConnector(t, Config{Logger: discard}, func(w http.ResponseWriter, r *http.Request) {
+		queries, key = append(queries, r.URL.Path+"?"+r.URL.RawQuery), r.Header.Get("X-Api-Key")
+		size, _ := strconv.Atoi(r.URL.Query().Get("pageSize"))
+		writePage(w, r, 2012, make([]vendorCert, size))
 	})
 	tests := []struct {
 		page, size int
-		want       string
+		want       []string
 	}{
-		{0, 1, "/api/v2/certificates?pageIndex=1&pageSize=1"},
-		{3, 50, "/api/v2/certificates?pageIndex=4&pageSize=50"},
+		{0, 1, []string{"/api/v2/certificates?pageIndex=1&pageSize=1"}},
+		{3, 50, []string{"/api/v2/certificates?pageIndex=4&pageSize=50"}},
 		// Item 300 starts the 7th vendor page of 50.
-		{3, 100, "/api/v2/certificates?pageIndex=7&pageSize=50"},
+		{3, 100, []string{"/api/v2/certificates?pageIndex=7&pageSize=50", "/api/v2/certificates?pageIndex=8&pageSize=50"}},
 	}
 	for _, test := range tests {
+		queries = nil
 		result, err := c.Scan(context.Background(), connector.PageRequest{Page: test.page, PageSize: test.size})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if query != test.want || key != testKey {
-			t.Errorf("got %q with key %q, want %q", query, key, test.want)
+		if !slices.Equal(queries, test.want) || key != testKey {
+			t.Errorf("got %q with key %q, want %q", queries, key, test.want)
 		}
 		want := connector.PageDetails{TotalElements: 2012, PageNumber: test.page, PageSize: test.size}
 		if result.Page != want {
@@ -109,6 +114,36 @@ func TestScanWalksAVendorThatCapsPageSize(t *testing.T) {
 			if !slices.Equal(got, ids[:count]) {
 				t.Errorf("count %d, size %d: the walk did not return every certificate once, in order", count, size)
 			}
+		}
+	}
+}
+
+func TestScanStopsOnTheVendorCount(t *testing.T) {
+	tests := []struct {
+		name     string
+		count    int
+		lengths  []int // results of each vendor page served
+		wantFail bool
+	}{
+		{"ends on a full vendor page", 50, []int{50}, false},
+		{"ends on a short vendor page", 60, []int{50, 10}, false},
+		{"first vendor page short before the end", 120, []int{10}, true},
+		{"second vendor page short before the end", 120, []int{50, 10}, true},
+		{"no results before the end", 120, []int{0}, true},
+	}
+	for _, test := range tests {
+		requests := 0
+		c := newTestConnector(t, Config{Logger: slog.New(slog.DiscardHandler)}, func(w http.ResponseWriter, r *http.Request) {
+			length := 0
+			if requests < len(test.lengths) {
+				length = test.lengths[requests]
+			}
+			requests++
+			writePage(w, r, test.count, make([]vendorCert, length))
+		})
+		_, err := c.Scan(context.Background(), connector.PageRequest{PageSize: 100})
+		if (err != nil) != test.wantFail || requests != len(test.lengths) {
+			t.Errorf("%s: got %v after %d requests", test.name, err, requests)
 		}
 	}
 }

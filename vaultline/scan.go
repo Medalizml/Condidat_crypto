@@ -58,6 +58,10 @@ func (p *certificatePage) check(index, size int) error {
 	case len(p.Results) > size:
 		return fmt.Errorf("%d results for a pageSize of %d", len(p.Results), size)
 	}
+	// Certificates the count puts on this page: none past the end.
+	if want := min(size, max(0, *p.Count-(index-firstPageIndex)*size)); len(p.Results) < want {
+		return fmt.Errorf("%d results where a count of %d means %d", len(p.Results), *p.Count, want)
+	}
 	return nil
 }
 
@@ -83,8 +87,8 @@ func (c *Connector) listCertificates(ctx context.Context, req connector.PageRequ
 		}
 		found := page.Results[min(skip, len(page.Results)):]
 		certs = append(certs, found[:min(len(found), req.PageSize-len(certs))]...)
-		// A short vendor page is the last one.
-		if len(certs) == req.PageSize || len(page.Results) < size {
+		// Stop when our page is full or this vendor page reached the count.
+		if len(certs) == req.PageSize || *page.Count-(index-firstPageIndex)*size <= size {
 			return certs, *page.Count, nil
 		}
 		index, skip = index+1, 0

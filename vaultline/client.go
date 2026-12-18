@@ -18,8 +18,8 @@ import (
 
 const (
 	defaultTimeout = 10 * time.Second
-	// maxBodyBytes caps what is read from one vendor response. A full page of
-	// 100 certificates is far below it.
+	// maxBodyBytes caps what is read from one vendor response. A page of
+	// vendorPageSize certificates is far below it.
 	maxBodyBytes = 10 << 20
 	// maxMessageBytes caps the vendor error message copied into an APIError.
 	maxMessageBytes = 200

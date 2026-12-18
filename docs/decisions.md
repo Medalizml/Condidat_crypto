@@ -62,6 +62,9 @@
 - A vendor answer is rejected if `count`, `pageIndex` or `pageSize` is missing,
   `count` is negative, the echoed index or size is not the one asked for, or it
   holds more than `pageSize` results.
+- It is also rejected if it holds fewer results than `count` puts on that page:
+  accepting it would silently drop certificates. The vendor pages of a large
+  page are read until `count` is reached.
 - A certificate that cannot be read is logged (vendor `id`, `serial` and
   reason) and skipped. Go also refuses some certificates other tools accept,
   such as negative serial numbers or unsupported elliptic curves. The simulator
