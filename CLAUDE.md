@@ -13,6 +13,8 @@ Never skip, delete or weaken a test, a check or a hook to make it pass.
 ## Layout
 
 - `connector/`: the connector contract
+- `vaultline/`: the VaultLine connector
+- `docs/`: `decisions.md`, design choices and edge cases
 - `scripts/`: `check.sh`, `load-simulator.sh`
 - `.githooks/`, `.claude/`: hooks that run the check
 - `simulator/`: the vendor simulator image (do not modify)

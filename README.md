@@ -81,6 +81,8 @@ agent finishes (see `.claude/settings.json`).
 | Path            | Content                                                          |
 | --------------- | ---------------------------------------------------------------- |
 | `connector/`    | The connector contract                                           |
+| `vaultline/`    | The VaultLine connector                                          |
+| `docs/`         | `decisions.md`: design choices and edge cases                    |
 | `simulator/`    | The simulator image archive                                      |
 | `scripts/`      | `check.sh` runs all checks; `load-simulator.sh` loads the archive |
 | `.githooks/`    | Hooks that run the check                                         |
