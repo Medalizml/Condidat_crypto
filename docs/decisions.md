@@ -150,21 +150,10 @@ so that a request does not wait for the walk.
 
 ### Running it
 
-The service reads only environment variables. To keep them in a local file,
-copy the template once:
-
-```bash
-[ -e .env ] || cp .env.example .env
-```
-
-then start the service with one command:
-
-```bash
-set -a && . ./.env && set +a && go run ./cmd/server
-```
-
-`.env` is ignored by Git. There is no `.env` loader in Go: the shell does it,
-and no dependency is needed.
+The service reads only environment variables. They can be kept in `.env`,
+which Git ignores: there is no `.env` loader in Go, the shell does it, and no
+dependency is needed. The commands are in
+[README.md](../README.md#6-start-the-service).
 
 ### Listening and limits
 
