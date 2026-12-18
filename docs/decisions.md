@@ -14,3 +14,16 @@
 - A status other than 200 is an `*APIError` with the request path and the
   vendor's message, cut to 200 bytes, with the API key redacted.
 - There is no retry. The caller decides whether to ask again.
+
+### Certificate to asset
+
+- Every asset field comes from the PEM certificate. The vendor's `notAfter` and
+  `serial` are not used for the asset.
+- `ID` is the lowercase hex SHA-256 of the DER.
+- Only the first PEM block is read. It must be a `CERTIFICATE`.
+- Key size is the RSA or DSA modulus, or the curve size for ECDSA. Ed25519 and
+  X25519 are reported as 256, the size of their public keys.
+- Go's certificate parser leaves X25519 keys out, so the key is read again from
+  the subject public key info.
+- A key type the connector does not know keeps the asset, with size 0 and the
+  algorithm's name, or `Unknown`. An unknown signature algorithm is `Unknown`.
