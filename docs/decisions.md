@@ -34,6 +34,9 @@
   is not parsed, so one that Go cannot read still has an ID.
 - `issuerId` is trusted: the certificate's signature is not verified against the
   CA.
+- A root CA certificate is treated like any other: whatever `issuerId` the
+  vendor gives it is used, so its `ParentID` may equal its `ID`. What the
+  simulator gives has not been checked.
 - A CA that is not found, or whose PEM does not decode, gives an empty
   `ParentID` and a log line. So does an `issuerId` of `.` or `..`, which would
   change the request path.
