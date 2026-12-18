@@ -38,10 +38,20 @@ type handler struct {
 // query parameters are page (0-based, default 0) and pageSize (1 to 100,
 // default 50). An error is answered with {"error": "..."}: 400 for a parameter
 // that cannot be used, 502 for a vendor failure, 504 for a vendor timeout.
+//
+// GET /summary counts the whole inventory, reading every page on each request:
+//
+//	{"total": 3, "counted": 3, "expired": 1, "quantumVulnerable": 3,
+//	 "byKey": {"ECDSA-P256": 1, "RSA-2048": 2}}
+//
+// total is the vendor's count and counted the certificates read: an unreadable
+// one is left out of every other number. A page that fails is answered with the
+// 502 or 504 of GET /scan, never with partial counts.
 func NewHandler(c connector.Connector, logger *slog.Logger) http.Handler {
 	h := &handler{connector: c, logger: logger}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /scan", h.scan)
+	mux.HandleFunc("GET /summary", h.summary)
 	return mux
 }
 
