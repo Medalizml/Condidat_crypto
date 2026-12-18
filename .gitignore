@@ -1,0 +1,20 @@
+# Binaries
+/bin/
+/dist/
+*.exe
+*.test
+
+# Coverage and profiles
+*.out
+coverage.*
+*.prof
+
+# Local configuration
+.env
+.env.*
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
