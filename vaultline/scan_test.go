@@ -5,12 +5,212 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/CryptoNext-Security/cryptonext-go-challenge/connector"
 )
+
+// vendorCert is a certificate as the fake vendor lists it.
+type vendorCert struct {
+	ID          string `json:"id"`
+	Serial      string `json:"serial"`
+	Certificate string `json:"certificate"`
+	IssuerID    string `json:"issuerId"`
+	NotAfter    string `json:"notAfter"`
+}
+
+// writePage answers a certificate list request, echoing what was asked.
+func writePage(w http.ResponseWriter, r *http.Request, count int, certs []vendorCert) {
+	index, size := r.URL.Query().Get("pageIndex"), r.URL.Query().Get("pageSize")
+	json.NewEncoder(w).Encode(map[string]any{
+		"results":   certs,
+		"pageIndex": json.Number(index),
+		"pageSize":  json.Number(size),
+		"count":     count,
+	})
+}
+
+func TestScanAsksForTheRightPage(t *testing.T) {
+	var query, key string
+	c := newTestConnector(t, Config{}, func(w http.ResponseWriter, r *http.Request) {
+		query, key = r.URL.Path+"?"+r.URL.RawQuery, r.Header.Get("X-Api-Key")
+		writePage(w, r, 2012, []vendorCert{})
+	})
+	tests := []struct {
+		page, size int
+		want       string
+	}{
+		{0, 1, "/api/v2/certificates?pageIndex=1&pageSize=1"},
+		{3, 100, "/api/v2/certificates?pageIndex=4&pageSize=100"},
+	}
+	for _, test := range tests {
+		result, err := c.Scan(context.Background(), connector.PageRequest{Page: test.page, PageSize: test.size})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if query != test.want || key != testKey {
+			t.Errorf("got %q with key %q, want %q", query, key, test.want)
+		}
+		want := connector.PageDetails{TotalElements: 2012, PageNumber: test.page, PageSize: test.size}
+		if result.Page != want {
+			t.Errorf("got %+v, want %+v", result.Page, want)
+		}
+	}
+}
+
+func TestScanRejectsInvalidRequest(t *testing.T) {
+	c := newTestConnector(t, Config{}, func(http.ResponseWriter, *http.Request) {
+		t.Error("want no vendor call")
+	})
+	for _, req := range []connector.PageRequest{
+		{Page: 0, PageSize: -1},
+		{Page: 0, PageSize: 0},
+		{Page: 0, PageSize: 101},
+		{Page: -1, PageSize: 10},
+		{Page: math.MaxInt, PageSize: 10},
+	} {
+		result, err := c.Scan(context.Background(), req)
+		if result != nil || !errors.Is(err, ErrInvalidRequest) {
+			t.Errorf("%+v: got %v, %v", req, result, err)
+		}
+	}
+}
+
+func TestScanBuildsAssets(t *testing.T) {
+	signer := newECDSAKey(t)
+	ca := newCertificate(t, "ca", true, &signer.PublicKey, signer)
+	leaf := newCertificate(t, "leaf", false, &newECDSAKey(t).PublicKey, signer)
+	casAsked := 0
+	c := newTestConnector(t, Config{}, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/cas/ca-1":
+			casAsked++
+			writeCA(w, toPEM(ca))
+		case "/api/v2/cas/gone":
+			http.NotFound(w, r)
+		default:
+			writePage(w, r, 2, []vendorCert{
+				{ID: "1", Certificate: toPEM(leaf), IssuerID: "ca-1", NotAfter: "1999-01-01 00:00:00"},
+				{ID: "2", Certificate: toPEM(leaf), IssuerID: "gone"},
+			})
+		}
+	})
+
+	for page := range 2 {
+		result, err := c.Scan(context.Background(), connector.PageRequest{Page: page, PageSize: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Assets) != 2 || result.Page.NumberOfElementsInPage != 2 {
+			t.Fatalf("got %+v", result)
+		}
+		first, second := result.Assets[0], result.Assets[1]
+		if first.ID != sha256Hex(leaf) || first.ParentID != sha256Hex(ca) || !first.NotAfter.Equal(testNotAfter) {
+			t.Errorf("got %+v", first)
+		}
+		if second.ParentID != "" {
+			t.Errorf("CA not found: got parent %q", second.ParentID)
+		}
+	}
+	if casAsked != 1 {
+		t.Errorf("got %d CA requests over two pages, want 1", casAsked)
+	}
+}
+
+func TestScanSkipsUnreadableCertificates(t *testing.T) {
+	signer := newECDSAKey(t)
+	good := newCertificate(t, "good", false, &signer.PublicKey, signer)
+	var logs bytes.Buffer
+	c := newTestConnector(t, Config{Logger: slog.New(slog.NewTextHandler(&logs, nil))}, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/v2/cas/") {
+			t.Error("want no CA request for a skipped certificate")
+		}
+		writePage(w, r, 4, []vendorCert{
+			{ID: "not-pem", Serial: "0A", Certificate: "garbage", IssuerID: "ca"},
+			{ID: "wrong-type", Certificate: "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"},
+			{ID: "good", Certificate: toPEM(good)},
+			{ID: "bad-der", Certificate: toPEM(good[:20])},
+		})
+	})
+
+	result, err := c.Scan(context.Background(), connector.PageRequest{PageSize: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Assets) != 1 || result.Assets[0].ID != sha256Hex(good) {
+		t.Errorf("got %+v", result.Assets)
+	}
+	if result.Page.TotalElements != 4 || result.Page.NumberOfElementsInPage != 1 {
+		t.Errorf("got %+v", result.Page)
+	}
+	for _, want := range []string{"id=not-pem serial=0A", "id=wrong-type", "id=bad-der"} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("want %q in the log, got %s", want, logs.String())
+		}
+	}
+}
+
+func TestScanEmptyPage(t *testing.T) {
+	for _, results := range []string{`[]`, `null`} {
+		c := newTestConnector(t, Config{}, func(w http.ResponseWriter, _ *http.Request) {
+			io.WriteString(w, `{"results":`+results+`,"pageIndex":1,"pageSize":10,"count":0}`)
+		})
+		result, err := c.Scan(context.Background(), connector.PageRequest{PageSize: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := json.Marshal(result.Assets)
+		if err != nil || string(encoded) != "[]" {
+			t.Errorf("results %s: assets encode as %s, %v", results, encoded, err)
+		}
+	}
+}
+
+func TestScanErrors(t *testing.T) {
+	signer := newECDSAKey(t)
+	leaf := toPEM(newCertificate(t, "leaf", false, &signer.PublicKey, signer))
+	tests := map[string]struct {
+		status int
+		body   string
+		want   string
+	}{
+		"unauthorized":     {401, `{"message":"bad key"}`, "status 401"},
+		"server error":     {500, "boom", "status 500"},
+		"broken JSON":      {200, `{`, "invalid JSON"},
+		"missing count":    {200, `{"results":[],"pageIndex":1,"pageSize":1}`, "is missing"},
+		"negative count":   {200, `{"pageIndex":1,"pageSize":1,"count":-1}`, "negative count"},
+		"wrong page":       {200, `{"pageIndex":2,"pageSize":1,"count":0}`, "got pageIndex 2"},
+		"wrong size":       {200, `{"pageIndex":1,"pageSize":20,"count":0}`, "got pageSize 20"},
+		"too many results": {200, `{"results":[{},{}],"pageIndex":1,"pageSize":1,"count":2}`, "2 results"},
+		"CA failure": {200, `{"results":[{"certificate":` + quote(leaf) + `,"issuerId":"ca"}],"pageIndex":1,"pageSize":1,"count":1}`,
+			"/api/v2/cas/ca"},
+	}
+	for name, test := range tests {
+		c := newTestConnector(t, Config{}, func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/api/v2/cas/") {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(test.status)
+			io.WriteString(w, test.body)
+		})
+		result, err := c.Scan(context.Background(), connector.PageRequest{PageSize: 1})
+		if result != nil || err == nil || !strings.Contains(err.Error(), test.want) || strings.Contains(err.Error(), testKey) {
+			t.Errorf("%s: got %v, %v; want an error containing %q", name, result, err, test.want)
+		}
+	}
+}
+
+func quote(s string) string {
+	quoted, _ := json.Marshal(s)
+	return string(quoted)
+}
 
 func writeCA(w http.ResponseWriter, pemText string) {
 	json.NewEncoder(w).Encode(map[string]string{"certificate": pemText})

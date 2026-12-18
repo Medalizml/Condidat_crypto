@@ -4,9 +4,107 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
+	"strconv"
+
+	"github.com/CryptoNext-Security/cryptonext-go-challenge/connector"
 )
+
+const (
+	// firstPageIndex is the vendor's pageIndex of our page 0.
+	// NOT VERIFIED on the simulator, see docs/decisions.md.
+	firstPageIndex = 1
+	// maxPageSize is the vendor's maximum.
+	maxPageSize = 100
+)
+
+// ErrInvalidRequest is wrapped by the error Scan returns for a page it cannot
+// ask for. The vendor is not called.
+var ErrInvalidRequest = errors.New("vaultline: invalid page request")
+
+var _ connector.Connector = (*Connector)(nil)
+
+// certificatePage is the answer of GET /api/v2/certificates. The pointers tell
+// a missing field from a zero.
+type certificatePage struct {
+	Results []struct {
+		ID          string `json:"id"`
+		Serial      string `json:"serial"`
+		Certificate string `json:"certificate"`
+		IssuerID    string `json:"issuerId"`
+	} `json:"results"`
+	PageIndex *int `json:"pageIndex"`
+	PageSize  *int `json:"pageSize"`
+	Count     *int `json:"count"`
+}
+
+// check rejects an answer that is not the page that was asked for.
+func (p *certificatePage) check(index, size int) error {
+	switch {
+	case p.Count == nil || p.PageIndex == nil || p.PageSize == nil:
+		return errors.New("count, pageIndex or pageSize is missing")
+	case *p.Count < 0:
+		return fmt.Errorf("negative count %d", *p.Count)
+	case *p.PageIndex != index:
+		return fmt.Errorf("got pageIndex %d, asked for %d", *p.PageIndex, index)
+	case *p.PageSize != size:
+		return fmt.Errorf("got pageSize %d, asked for %d", *p.PageSize, size)
+	case len(p.Results) > size:
+		return fmt.Errorf("%d results for a pageSize of %d", len(p.Results), size)
+	}
+	return nil
+}
+
+// Scan returns one page of the VaultLine inventory. A certificate that cannot
+// be read is logged and left out, so a page can be shorter than req.PageSize,
+// even empty, before the last one.
+func (c *Connector) Scan(ctx context.Context, req connector.PageRequest) (*connector.ScanResult, error) {
+	if req.Page < 0 || req.Page > math.MaxInt-firstPageIndex {
+		return nil, fmt.Errorf("%w: page %d is out of range", ErrInvalidRequest, req.Page)
+	}
+	if req.PageSize < 1 || req.PageSize > maxPageSize {
+		return nil, fmt.Errorf("%w: pageSize %d is not between 1 and %d", ErrInvalidRequest, req.PageSize, maxPageSize)
+	}
+	index := req.Page + firstPageIndex
+
+	var page certificatePage
+	query := url.Values{
+		"pageIndex": {strconv.Itoa(index)},
+		"pageSize":  {strconv.Itoa(req.PageSize)},
+	}
+	if err := c.get(ctx, "/api/v2/certificates", query, &page); err != nil {
+		return nil, err
+	}
+	if err := page.check(index, req.PageSize); err != nil {
+		return nil, fmt.Errorf("vaultline: unexpected certificate page: %w", err)
+	}
+
+	assets := make([]connector.Asset, 0, len(page.Results))
+	for _, cert := range page.Results {
+		asset, err := parseAsset(cert.Certificate)
+		if err != nil {
+			c.logger.WarnContext(ctx, "vaultline: skipping unreadable certificate",
+				"id", cert.ID, "serial", cert.Serial, "reason", err)
+			continue
+		}
+		asset.ParentID, err = c.parentID(ctx, cert.IssuerID)
+		if err != nil {
+			return nil, err
+		}
+		assets = append(assets, asset)
+	}
+	return &connector.ScanResult{
+		Assets: assets,
+		Page: connector.PageDetails{
+			TotalElements:          *page.Count,
+			PageNumber:             req.Page,
+			PageSize:               req.PageSize,
+			NumberOfElementsInPage: len(assets),
+		},
+	}, nil
+}
 
 // caEntry is the cached fingerprint of one CA.
 type caEntry struct {

@@ -41,3 +41,25 @@
   expiry and no size limit: it grows with the number of CAs, not of
   certificates. Restart the service to refresh it.
 - Any other error on a CA fails the whole page and is not cached.
+
+### Pagination
+
+- **Not verified on the simulator:** the vendor's first `pageIndex` is taken to
+  be 1 (`firstPageIndex` in `vaultline/scan.go`), so our page 0 asks for
+  `pageIndex=1`. `VENDOR_API.md` does not say. If the first index is 0, the
+  first vendor page is silently left out. To check, `pageIndex=0` must be
+  refused or differ from a first page, and with `pageSize=100` the pages from 1
+  must hold `count` certificates in total.
+- `pageSize` outside 1-100 and a negative or overflowing page are rejected
+  before any vendor call, with an error wrapping `ErrInvalidRequest`.
+- A vendor answer is rejected if `count`, `pageIndex` or `pageSize` is missing,
+  `count` is negative, the echoed index or size is not the one asked for, or it
+  holds more than `pageSize` results. This has not been tried against the
+  simulator, in particular past the last page.
+- A certificate that cannot be read is logged (vendor `id`, `serial` and
+  reason) and skipped. Go also refuses some certificates other tools accept,
+  such as negative serial numbers or unsupported elliptic curves.
+- So a page can hold fewer assets than `pageSize`, or none, while
+  `TotalElements` still counts the skipped ones. To walk the inventory, stop on
+  the page count (`TotalElements` / `pageSize`, rounded up), never on a short
+  page.
