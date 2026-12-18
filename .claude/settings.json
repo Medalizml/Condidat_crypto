@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "grep -Eq '\"stop_hook_active\": ?true' && exit 0; \"$CLAUDE_PROJECT_DIR\"/scripts/check.sh >&2 || exit 2",
+            "timeout": 300
+          }
+        ]
+      }
+    ]
+  }
+}
