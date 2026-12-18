@@ -92,6 +92,49 @@
   request per new CA, each with its own 10 s. On a cold CA cache a slow vendor
   can cause a 504; the CAs already read stay cached, so a retry gets further.
 
+### `GET /summary`
+
+The answer, over the whole inventory:
+
+```json
+{"total": 3, "counted": 3, "expired": 1, "quantumVulnerable": 3,
+ "byKey": {"ECDSA-P256": 1, "RSA-2048": 2}}
+```
+
+- `total` is the vendor's `count`. `counted` is the number of certificates read
+  and counted.
+- `expired` counts those whose certificate `notAfter` is before the start of the
+  walk.
+- `quantumVulnerable` counts RSA, ECDSA, Ed25519 and X25519 keys, the
+  definition of `EXOS.md`. DSA is not listed there and is not counted.
+- `byKey` counts by key: `RSA-2048`, `DSA-2048`, `ECDSA-P256`. `Ed25519` and
+  `X25519` are the name alone, and so is a key of unknown size (`Unknown`). An
+  expired certificate is counted here and in `quantumVulnerable` too.
+- Query parameters are ignored.
+
+Limits of this first version:
+
+- Each request walks the whole inventory, one page of 50 at a time: 20,000
+  vendor requests for a million certificates, plus one per new CA. Concurrent
+  requests each walk again.
+- There is no overall time limit. Each page is bounded to 30 s, and the walk
+  stops when the client leaves. An inventory that grows faster than it is read
+  keeps the walk going until then.
+- The inventory may change during the walk: a certificate can be missed or
+  counted twice, and `counted` may not match `total`, the count of the last
+  page.
+- A page that fails, a CA lookup included, gives a 502 or 504 and no counts. The
+  next request starts again from page 0; only the CA cache is kept. The summary
+  does not use `ParentID`, but `Scan` resolves it, so a failing CA endpoint
+  fails the summary.
+- An unreadable certificate is not a failure: it is in `total` and not in
+  `counted`, so `expired` and `quantumVulnerable` can be too low.
+- A certificate the vendor lists twice is counted twice: removing duplicates
+  needs memory that grows with the inventory.
+
+Next step: a snapshot built in the background and cached, served with its age,
+so that a request does not wait for the walk.
+
 ### Errors
 
 - An error is `{"error": "..."}`.
@@ -130,8 +173,8 @@ and no dependency is needed.
 - The service has no authentication. Another `LISTEN_ADDR` exposes the
   inventory to whoever can reach it.
 - The write timeout is the scan timeout plus 10 s, so a 504 can still be sent.
-  `GET /summary` walks the whole inventory and can outlast it: its route has to
-  extend the write deadline (`http.ResponseController`) or the setting has to
-  change.
+  `GET /summary` can outlast it: before each page it moves its own write
+  deadline to 40 s ahead (`http.ResponseController`). The other routes keep the
+  server's setting.
 - There is no graceful shutdown: stopping the process drops the requests in
   flight. It is a next step.
