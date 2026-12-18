@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -47,7 +49,9 @@ func TestScanAsksForTheRightPage(t *testing.T) {
 		want       string
 	}{
 		{0, 1, "/api/v2/certificates?pageIndex=1&pageSize=1"},
-		{3, 100, "/api/v2/certificates?pageIndex=4&pageSize=100"},
+		{3, 50, "/api/v2/certificates?pageIndex=4&pageSize=50"},
+		// Item 300 starts the 7th vendor page of 50.
+		{3, 100, "/api/v2/certificates?pageIndex=7&pageSize=50"},
 	}
 	for _, test := range tests {
 		result, err := c.Scan(context.Background(), connector.PageRequest{Page: test.page, PageSize: test.size})
@@ -64,6 +68,51 @@ func TestScanAsksForTheRightPage(t *testing.T) {
 	}
 }
 
+// Like the real vendor, the fake one returns at most 50 certificates a page.
+func TestScanWalksAVendorThatCapsPageSize(t *testing.T) {
+	signer := newECDSAKey(t)
+	var inventory []vendorCert
+	var ids []string
+	for i := range 150 {
+		der := newCertificate(t, strconv.Itoa(i), false, &signer.PublicKey, signer)
+		inventory = append(inventory, vendorCert{Certificate: toPEM(der)})
+		ids = append(ids, sha256Hex(der))
+	}
+	for _, count := range []int{0, 120, 150} {
+		c := newTestConnector(t, Config{}, func(w http.ResponseWriter, r *http.Request) {
+			index, _ := strconv.Atoi(r.URL.Query().Get("pageIndex"))
+			size, _ := strconv.Atoi(r.URL.Query().Get("pageSize"))
+			size = min(size, 50)
+			start := min((index-1)*size, count)
+			json.NewEncoder(w).Encode(map[string]any{
+				"results":   inventory[start:min(start+size, count)],
+				"pageIndex": index,
+				"pageSize":  size,
+				"count":     count,
+			})
+		})
+		for _, size := range []int{1, 7, 50, 51, 70, 99, 100} {
+			var got []string
+			// One page more than the inventory needs: it must be empty.
+			for page := range (count+size-1)/size + 1 {
+				result, err := c.Scan(context.Background(), connector.PageRequest{Page: page, PageSize: size})
+				if err != nil {
+					t.Fatalf("count %d, size %d, page %d: %v", count, size, page, err)
+				}
+				if want := max(0, min(size, count-page*size)); len(result.Assets) != want {
+					t.Errorf("count %d, size %d, page %d: got %d assets, want %d", count, size, page, len(result.Assets), want)
+				}
+				for _, asset := range result.Assets {
+					got = append(got, asset.ID)
+				}
+			}
+			if !slices.Equal(got, ids[:count]) {
+				t.Errorf("count %d, size %d: the walk did not return every certificate once, in order", count, size)
+			}
+		}
+	}
+}
+
 func TestScanRejectsInvalidRequest(t *testing.T) {
 	c := newTestConnector(t, Config{}, func(http.ResponseWriter, *http.Request) {
 		t.Error("want no vendor call")
@@ -74,6 +123,8 @@ func TestScanRejectsInvalidRequest(t *testing.T) {
 		{Page: 0, PageSize: 101},
 		{Page: -1, PageSize: 10},
 		{Page: math.MaxInt, PageSize: 10},
+		{Page: math.MaxInt, PageSize: 1},
+		{Page: math.MaxInt / 100, PageSize: 100},
 	} {
 		result, err := c.Scan(context.Background(), req)
 		if result != nil || !errors.Is(err, ErrInvalidRequest) {

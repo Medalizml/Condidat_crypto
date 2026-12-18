@@ -14,10 +14,12 @@ import (
 
 const (
 	// firstPageIndex is the vendor's pageIndex of our page 0.
-	// NOT VERIFIED on the simulator, see docs/decisions.md.
 	firstPageIndex = 1
-	// maxPageSize is the vendor's maximum.
+	// maxPageSize is the largest page Scan returns.
 	maxPageSize = 100
+	// vendorPageSize is the largest page asked of the vendor. VENDOR_API.md
+	// says 100, but the vendor silently returns at most 50.
+	vendorPageSize = 50
 )
 
 // ErrInvalidRequest is wrapped by the error Scan returns for a page it cannot
@@ -26,18 +28,20 @@ var ErrInvalidRequest = errors.New("vaultline: invalid page request")
 
 var _ connector.Connector = (*Connector)(nil)
 
+type vendorCertificate struct {
+	ID          string `json:"id"`
+	Serial      string `json:"serial"`
+	Certificate string `json:"certificate"`
+	IssuerID    string `json:"issuerId"`
+}
+
 // certificatePage is the answer of GET /api/v2/certificates. The pointers tell
 // a missing field from a zero.
 type certificatePage struct {
-	Results []struct {
-		ID          string `json:"id"`
-		Serial      string `json:"serial"`
-		Certificate string `json:"certificate"`
-		IssuerID    string `json:"issuerId"`
-	} `json:"results"`
-	PageIndex *int `json:"pageIndex"`
-	PageSize  *int `json:"pageSize"`
-	Count     *int `json:"count"`
+	Results   []vendorCertificate `json:"results"`
+	PageIndex *int                `json:"pageIndex"`
+	PageSize  *int                `json:"pageSize"`
+	Count     *int                `json:"count"`
 }
 
 // check rejects an answer that is not the page that was asked for.
@@ -57,32 +61,55 @@ func (p *certificatePage) check(index, size int) error {
 	return nil
 }
 
+// listCertificates returns the certificates of one of our pages, and the size
+// of the inventory. A page larger than vendorPageSize takes several requests.
+func (c *Connector) listCertificates(ctx context.Context, req connector.PageRequest) ([]vendorCertificate, int, error) {
+	size := min(req.PageSize, vendorPageSize)
+	offset := req.Page * req.PageSize
+	// skip is where our page starts inside the first vendor page.
+	index, skip := offset/size+firstPageIndex, offset%size
+	certs := make([]vendorCertificate, 0, req.PageSize)
+	for {
+		var page certificatePage
+		query := url.Values{
+			"pageIndex": {strconv.Itoa(index)},
+			"pageSize":  {strconv.Itoa(size)},
+		}
+		if err := c.get(ctx, "/api/v2/certificates", query, &page); err != nil {
+			return nil, 0, err
+		}
+		if err := page.check(index, size); err != nil {
+			return nil, 0, fmt.Errorf("vaultline: unexpected certificate page: %w", err)
+		}
+		found := page.Results[min(skip, len(page.Results)):]
+		certs = append(certs, found[:min(len(found), req.PageSize-len(certs))]...)
+		// A short vendor page is the last one.
+		if len(certs) == req.PageSize || len(page.Results) < size {
+			return certs, *page.Count, nil
+		}
+		index, skip = index+1, 0
+	}
+}
+
 // Scan returns one page of the VaultLine inventory. A certificate that cannot
 // be read is logged and left out, so a page can be shorter than req.PageSize,
 // even empty, before the last one.
 func (c *Connector) Scan(ctx context.Context, req connector.PageRequest) (*connector.ScanResult, error) {
-	if req.Page < 0 || req.Page > math.MaxInt-firstPageIndex {
-		return nil, fmt.Errorf("%w: page %d is out of range", ErrInvalidRequest, req.Page)
-	}
 	if req.PageSize < 1 || req.PageSize > maxPageSize {
 		return nil, fmt.Errorf("%w: pageSize %d is not between 1 and %d", ErrInvalidRequest, req.PageSize, maxPageSize)
 	}
-	index := req.Page + firstPageIndex
-
-	var page certificatePage
-	query := url.Values{
-		"pageIndex": {strconv.Itoa(index)},
-		"pageSize":  {strconv.Itoa(req.PageSize)},
+	// The bound keeps the offset of the page's end within an int.
+	if req.Page < 0 || req.Page > math.MaxInt/req.PageSize-1 {
+		return nil, fmt.Errorf("%w: page %d is out of range", ErrInvalidRequest, req.Page)
 	}
-	if err := c.get(ctx, "/api/v2/certificates", query, &page); err != nil {
+
+	certs, count, err := c.listCertificates(ctx, req)
+	if err != nil {
 		return nil, err
 	}
-	if err := page.check(index, req.PageSize); err != nil {
-		return nil, fmt.Errorf("vaultline: unexpected certificate page: %w", err)
-	}
 
-	assets := make([]connector.Asset, 0, len(page.Results))
-	for _, cert := range page.Results {
+	assets := make([]connector.Asset, 0, len(certs))
+	for _, cert := range certs {
 		asset, err := parseAsset(cert.Certificate)
 		if err != nil {
 			c.logger.WarnContext(ctx, "vaultline: skipping unreadable certificate",
@@ -98,7 +125,7 @@ func (c *Connector) Scan(ctx context.Context, req connector.PageRequest) (*conne
 	return &connector.ScanResult{
 		Assets: assets,
 		Page: connector.PageDetails{
-			TotalElements:          *page.Count,
+			TotalElements:          count,
 			PageNumber:             req.Page,
 			PageSize:               req.PageSize,
 			NumberOfElementsInPage: len(assets),

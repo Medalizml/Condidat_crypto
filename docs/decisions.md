@@ -35,8 +35,10 @@
 - `issuerId` is trusted: the certificate's signature is not verified against the
   CA.
 - A root CA certificate is treated like any other: whatever `issuerId` the
-  vendor gives it is used, so its `ParentID` may equal its `ID`. What the
-  simulator gives has not been checked.
+  vendor gives it is used, so its `ParentID` may equal its `ID`. The simulator
+  lists no root CA certificate.
+- A certificate with an empty `issuerId` has an empty `ParentID` (135 of the
+  simulator's 2012).
 - A CA that is not found, or whose PEM does not decode, gives an empty
   `ParentID` and a log line. So does an `issuerId` of `.` or `..`, which would
   change the request path.
@@ -47,21 +49,26 @@
 
 ### Pagination
 
-- **Not verified on the simulator:** the vendor's first `pageIndex` is taken to
-  be 1 (`firstPageIndex` in `vaultline/scan.go`), so our page 0 asks for
-  `pageIndex=1`. `VENDOR_API.md` does not say. If the first index is 0, the
-  first vendor page is silently left out. To check, `pageIndex=0` must be
-  refused or differ from a first page, and with `pageSize=100` the pages from 1
-  must hold `count` certificates in total.
+- The vendor's first `pageIndex` is 1, so our page 0 starts there. The
+  simulator refuses `pageIndex=0` with a 400.
+- **The vendor returns at most 50 certificates a page**, not the 100 of
+  `VENDOR_API.md`: a larger `pageSize` is silently cut to 50, and offsets are
+  computed with 50. The connector still accepts 1-100 and builds a page larger
+  than 50 from up to three vendor pages of 50. If the inventory changes between
+  those requests, a certificate can be missed or seen twice.
+- Past the last page the simulator answers 200 with an empty `results`.
 - `pageSize` outside 1-100 and a negative or overflowing page are rejected
   before any vendor call, with an error wrapping `ErrInvalidRequest`.
 - A vendor answer is rejected if `count`, `pageIndex` or `pageSize` is missing,
   `count` is negative, the echoed index or size is not the one asked for, or it
-  holds more than `pageSize` results. This has not been tried against the
-  simulator, in particular past the last page.
+  holds more than `pageSize` results.
 - A certificate that cannot be read is logged (vendor `id`, `serial` and
   reason) and skipped. Go also refuses some certificates other tools accept,
-  such as negative serial numbers or unsupported elliptic curves.
+  such as negative serial numbers or unsupported elliptic curves. The simulator
+  has 6 such entries out of 2012: broken PEM, broken DER and a public key.
+- The vendor lists some certificates twice (2 entries on the simulator, same
+  `id` and PEM). They are returned as listed: removing them would need the whole
+  inventory, and `count` includes them.
 - So a page can hold fewer assets than `pageSize`, or none, while
   `TotalElements` still counts the skipped ones. To walk the inventory, stop on
   the page count (`TotalElements` / `pageSize`, rounded up), never on a short
