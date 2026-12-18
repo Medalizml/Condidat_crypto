@@ -256,9 +256,14 @@ func TestSummaryRejectsOtherMethods(t *testing.T) {
 }
 
 func TestSummaryOutlastsTheServerTimeouts(t *testing.T) {
-	c := scanFunc(func(_ context.Context, req connector.PageRequest) (*connector.ScanResult, error) {
-		time.Sleep(100 * time.Millisecond)
-		return pageOf(make([]connector.Asset, 120), req), nil
+	// Like the real connector, the fake fails once its context is cancelled.
+	c := scanFunc(func(ctx context.Context, req connector.PageRequest) (*connector.ScanResult, error) {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+			return pageOf(make([]connector.Asset, 120), req), nil
+		}
 	})
 	server := httptest.NewUnstartedServer(NewHandler(c, slog.New(slog.DiscardHandler)))
 	// Both are shorter than the walk, as the server command's can be.
