@@ -1,0 +1,78 @@
+# Decisions and edge cases
+
+## VaultLine connector (`vaultline/`)
+
+### Configuration and vendor requests
+
+- `VAULTLINE_URL` and `VAULTLINE_API_KEY` have no default: a connector with a
+  missing one is not created.
+- Each vendor request has its own timeout (10 s by default). The caller's
+  context bounds the whole call.
+- Redirects are not followed: Go would send `X-Api-Key` to the new host. A
+  redirect is reported as an error.
+- A response is read up to 10 MiB. A larger one is an error.
+- A status other than 200 is an `*APIError` with the request path and the
+  vendor's message, cut to 200 bytes, with the API key redacted.
+- There is no retry. The caller decides whether to ask again.
+
+### Certificate to asset
+
+- Every asset field comes from the PEM certificate. The vendor's `notAfter` and
+  `serial` are not used for the asset.
+- `ID` is the lowercase hex SHA-256 of the DER.
+- Only the first PEM block is read. It must be a `CERTIFICATE`.
+- Key size is the RSA or DSA modulus, or the curve size for ECDSA. Ed25519 and
+  X25519 are reported as 256, the size of their public keys.
+- Go's certificate parser leaves X25519 keys out, so the key is read again from
+  the subject public key info.
+- A key type the connector does not know keeps the asset, with size 0 and the
+  algorithm's name, or `Unknown`. An unknown signature algorithm is `Unknown`.
+
+### Parent CA
+
+- `ParentID` is the SHA-256 of the DER of the CA that `issuerId` names. The CA
+  is not parsed, so one that Go cannot read still has an ID.
+- `issuerId` is trusted: the certificate's signature is not verified against the
+  CA.
+- A root CA certificate is treated like any other: whatever `issuerId` the
+  vendor gives it is used, so its `ParentID` may equal its `ID`. The simulator
+  lists no root CA certificate.
+- A certificate with an empty `issuerId` has an empty `ParentID` (135 of the
+  simulator's 2012).
+- A CA that is not found, or whose PEM does not decode, gives an empty
+  `ParentID` and a log line. So does an `issuerId` of `.` or `..`, which would
+  change the request path.
+- Each CA is asked for once, across pages and concurrent calls. The cache has no
+  expiry and no size limit: it grows with the number of CAs, not of
+  certificates. Restart the service to refresh it.
+- Any other error on a CA fails the whole page and is not cached.
+
+### Pagination
+
+- The vendor's first `pageIndex` is 1, so our page 0 starts there. The
+  simulator refuses `pageIndex=0` with a 400.
+- **The vendor returns at most 50 certificates a page**, not the 100 of
+  `VENDOR_API.md`: a larger `pageSize` is silently cut to 50, and offsets are
+  computed with 50. The connector still accepts 1-100 and builds a page larger
+  than 50 from up to three vendor pages of 50. If the inventory changes between
+  those requests, a certificate can be missed or seen twice.
+- Past the last page the simulator answers 200 with an empty `results`.
+- `pageSize` outside 1-100 and a negative or overflowing page are rejected
+  before any vendor call, with an error wrapping `ErrInvalidRequest`.
+- A vendor answer is rejected if `count`, `pageIndex` or `pageSize` is missing,
+  `count` is negative, the echoed index or size is not the one asked for, or it
+  holds more than `pageSize` results.
+- It is also rejected if it holds fewer results than `count` puts on that page:
+  accepting it would silently drop certificates. The vendor pages of a large
+  page are read until `count` is reached.
+- A certificate that cannot be read is logged (vendor `id`, `serial` and
+  reason) and skipped. Go also refuses some certificates other tools accept,
+  such as negative serial numbers or unsupported elliptic curves. The simulator
+  has 6 such entries out of 2012: broken PEM, broken DER and a public key.
+- The vendor lists some certificates twice (2 entries on the simulator, same
+  `id` and PEM). They are returned as listed: removing them would need the whole
+  inventory, and `count` includes them.
+- So a page can hold fewer assets than `pageSize`, or none, while
+  `TotalElements` still counts the skipped ones. To walk the inventory, stop on
+  the page count (`TotalElements` / `pageSize`, rounded up), never on a short
+  page.
