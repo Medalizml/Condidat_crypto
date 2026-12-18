@@ -12,6 +12,7 @@ coverage.*
 # Local configuration
 .env
 .env.*
+!.env.example
 
 # Editors and OS
 .idea/

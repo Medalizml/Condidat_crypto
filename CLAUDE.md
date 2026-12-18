@@ -12,6 +12,8 @@ Never skip, delete or weaken a test, a check or a hook to make it pass.
 
 ## Layout
 
+- `api/`: the HTTP service over a connector
+- `cmd/server/`: the command that serves it
 - `connector/`: the connector contract
 - `vaultline/`: the VaultLine connector
 - `docs/`: `decisions.md`, design choices and edge cases

@@ -76,3 +76,62 @@
   `TotalElements` still counts the skipped ones. To walk the inventory, stop on
   the page count (`TotalElements` / `pageSize`, rounded up), never on a short
   page.
+
+## HTTP service (`api/`)
+
+### `GET /scan`
+
+- `page` is 0-based and defaults to 0. `pageSize` is 1-100 and defaults to 50,
+  which is one vendor request.
+- A parameter that is not an integer, is present but empty, or is given twice is
+  a 400, and so is a malformed query string. Unknown parameters are ignored.
+- The bounds of a page are the connector's: the service turns its
+  `ErrInvalidRequest` into a 400 with the connector's message, which holds only
+  numbers.
+- One scan is bounded to 30 s. A page can take up to three vendor pages and one
+  request per new CA, each with its own 10 s. On a cold CA cache a slow vendor
+  can cause a 504; the CAs already read stay cached, so a retry gets further.
+
+### Errors
+
+- An error is `{"error": "..."}`.
+- A vendor timeout is a 504 `vendor timed out`. Any other vendor failure is a
+  502 `vendor request failed`, a refused API key (vendor 401) included: it is
+  not the client's key.
+- The body of a 5xx is that fixed text. The cause goes to the log only.
+- If the client leaves before the answer, nothing is written or logged.
+- An unknown route or another method is answered by `http.ServeMux` in plain
+  text, not JSON.
+
+## Server command (`cmd/server/`)
+
+### Running it
+
+The service reads only environment variables. To keep them in a local file,
+copy the template once:
+
+```bash
+[ -e .env ] || cp .env.example .env
+```
+
+then start the service with one command:
+
+```bash
+set -a && . ./.env && set +a && go run ./cmd/server
+```
+
+`.env` is ignored by Git. There is no `.env` loader in Go: the shell does it,
+and no dependency is needed.
+
+### Listening and limits
+
+- `LISTEN_ADDR` defaults to `127.0.0.1:8080`. The vendor address and API key
+  have no default.
+- The service has no authentication. Another `LISTEN_ADDR` exposes the
+  inventory to whoever can reach it.
+- The write timeout is the scan timeout plus 10 s, so a 504 can still be sent.
+  `GET /summary` walks the whole inventory and can outlast it: its route has to
+  extend the write deadline (`http.ResponseController`) or the setting has to
+  change.
+- There is no graceful shutdown: stopping the process drops the requests in
+  flight. It is a next step.
