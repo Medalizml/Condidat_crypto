@@ -73,8 +73,9 @@ this once per clone so that Git runs it before each commit:
 git config core.hooksPath .githooks
 ```
 
-The hook needs `go` on your `PATH`. Claude Code also runs the check when its
-agent finishes (see `.claude/settings.json`).
+The check uses the `go` on your `PATH`, or else looks in the usual install
+folders (`/usr/local/go`, `~/sdk`, Homebrew, Snap). Claude Code also runs the
+check when its agent finishes (see `.claude/settings.json`).
 
 ## Repository layout
 
